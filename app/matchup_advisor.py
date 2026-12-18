@@ -47,6 +47,8 @@ def draw(score, add, z):
     from attempts with the team's expected percentage."""
     zc = z[-1]
     out = {}
+    if score.get('_add') is not None:   # rest of today's games after the first tip (see load)
+        add = np.asarray(add, float) + np.asarray(score['_add'], float)
     for i, k in enumerate(K):
         if k in ('13', '15'):
             continue
@@ -183,10 +185,35 @@ def load(snap_path, sched_path):
     games = {}
     for tid, gl in s['games'].items():
         games[int(tid)] = [(g['sp'], g['date']) for g in gl if s['startSp'] <= g['sp'] <= end_sp]
+    if s.get('todayLeft') and not s['future'] and (m0 - season_start).days + 1 <= s.get('realSp', 0) <= end_sp:
+        for side in ('me', 'opp'):
+            # draw() adds '_add' to the expected rest of the matchup, so today's games keep their variance
+            s[side]['score'] = dict(s[side].get('score') or {}, _add=[float(x) for x in rest_of_today(
+                s['todayLeft'], side, now_ms)])
     have = max((g['sp'] for gl in s['games'].values() for g in gl), default=0)
     if have < end_sp:
         print(f'WARNING: snapshot has games only to scoring period {have}; matchup ends at {end_sp}')
     return s, end_sp, season_start, now_ms, games
+
+
+GAME_MS = 150 * 60 * 1000   # a game lasts about 2.5 hours (guess); a game in progress counts its unplayed share
+
+
+def rest_of_today(tl, side, now_ms):
+    """Expected stats of today's starters (side 'me' or 'opp') in today's games that have not ended.
+    Used after the first tip, when the plan day is tomorrow: the live score has only part of today, and the
+    plan days start tomorrow. Before this (2026-12-18) those games counted for no team, and P(win) jumped
+    by 0.1 to 0.5 between the evening and the next morning run."""
+    tot = np.zeros(len(K))
+    for p in tl.get(side, []):
+        r = rate(p)
+        if r is None or p['inj'] in OUT:
+            continue
+        f = DTD_FACTOR if p['inj'] == 'DAY_TO_DAY' else 1.0
+        for t in tl['games'].get(str(p.get('pro')), []):
+            left = 1.0 if t > now_ms else max(0.0, 1 - (now_ms - t) / GAME_MS)
+            tot += r * f * left
+    return tot
 
 
 def starter_slots(s):

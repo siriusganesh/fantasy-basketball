@@ -32,6 +32,11 @@ MIN_TOTAL_GAIN = 0.03      # whole plan for today must raise P(win) by this much
 MIN_ALONE_GAIN = 0.01      # each move alone must raise P(win) by this much
 MAX_Z_LOSS = 0.8           # season value (ROS z) of "all today" no more than this below the base (was 1.0 on season_z scale)
 LOW_MIN_FACTOR = 0.85      # flag adds with a minutes factor below this
+CHURN_READD_DAYS = 7       # no add or claim of a player I dropped in the last 7 days
+CHURN_NEW_DAYS = 3         # no drop of a player who joined my active roster (add or IR return) in the last 3 days
+ROSTER_DAYS = 'roster_days.json'   # my roster per day, for the churn rules (encrypted state)
+TRAIL = 'pwin_trail.csv'           # one row per run: matchup, live score, P(win) (encrypted state)
+OUTCOMES = 'outcomes.json'         # final result per matchup and how well P(win) predicted it (encrypted state)
 
 DRY = '--dry-run' in sys.argv
 FORCE = '--force-send' in sys.argv
@@ -204,6 +209,73 @@ def history(sea):
     return sea['total'] - float(old[-1][1]) if old else None
 
 
+def churn(snap):
+    """Update roster_days.json with today's roster. Returns (dropped recently, joined recently), as name sets.
+    Audit 2026-12-18: the tool activated Norman Powell from IR on Dec 9, proposed his drop for a stream on Dec 11,
+    and the claim to get him back the same day; dropped players were proposed again days later."""
+    today = NOW.date()
+    try:
+        days = json.load(open(ROSTER_DAYS))
+    except (OSError, ValueError):
+        days = {}
+    ros = snap['me']['roster']
+    days[today.isoformat()] = {'roster': sorted(p['name'] for p in ros),
+                               'active': sorted(p['name'] for p in ros if p.get('slot') != 13)}
+    days = {d: v for d, v in days.items() if (today - dt.date.fromisoformat(d)).days <= 14}
+    open(ROSTER_DAYS, 'w').write(json.dumps(days, indent=0, sort_keys=True))
+    age = lambda d: (today - dt.date.fromisoformat(d)).days
+    now_ros, now_act = set(days[today.isoformat()]['roster']), set(days[today.isoformat()]['active'])
+    dropped = {n for d, v in days.items() if 0 < age(d) <= CHURN_READD_DAYS for n in v['roster']} - now_ros
+    joined = {n for d, v in days.items() if 0 < age(d) <= CHURN_NEW_DAYS for n in now_act - set(v['active'])}
+    return dropped, joined
+
+
+def churn_reason(add, drop, dropped, joined):
+    why = []
+    if add.strip() in dropped:
+        why.append(f'{add.strip()} was dropped in the last {CHURN_READD_DAYS} days')
+    if drop and drop.strip() in joined:
+        why.append(f'{drop.strip()} joined the lineup in the last {CHURN_NEW_DAYS} days')
+    return '; '.join(why)
+
+
+def outcomes(snap, head, p0, p_plan):
+    """Append this run to pwin_trail.csv; write outcomes.json: each finished matchup's result (ESPN schedule
+    winner) and the P(win) the tool gave during it. Returns one summary line (None before the first result)."""
+    m = re.match(r'MP(\d+) .*?\[(\d+), (\d+), (\d+)\] vs (.+?)  ', head)
+    if m and p0 is not None and not snap.get('future') and int(m.group(1)) == snap.get('currentMatchupPeriod'):
+        new = not os.path.exists(TRAIL)
+        with open(TRAIL, 'a') as f:
+            if new:
+                f.write('time,mp,opp,score,pwin,pwin_plan,mode\n')
+            f.write(f"{NOW.isoformat(timespec='minutes')},{m.group(1)},{m.group(5).replace(',', ' ')},"
+                    f"{m.group(2)}-{m.group(3)}-{m.group(4)},{p0:.3f},"
+                    f"{'' if p_plan is None else f'{p_plan:.3f}'},{snap.get('planMode', '')}\n")
+    if not os.path.exists(TRAIL):
+        return None
+    rows = [l.rstrip('\n').split(',') for l in open(TRAIL)][1:]
+    me = snap['me']['id']
+    res = {}
+    for mp, h, a, w in snap.get('schedule', []):
+        if me in (h, a) and w in ('HOME', 'AWAY', 'TIE'):
+            res[mp] = 0.5 if w == 'TIE' else 1.0 if (w == 'HOME') == (h == me) else 0.0
+    weeks = {}
+    for r in rows:
+        weeks.setdefault(int(r[1]), []).append(float(r[4]))
+    done = {mp: {'result': res[mp], 'runs': len(ps), 'mean_pwin': round(sum(ps) / len(ps), 3),
+                 'last_pwin': ps[-1], 'brier': round(sum((x - res[mp]) ** 2 for x in ps) / len(ps), 3)}
+            for mp, ps in sorted(weeks.items()) if mp in res}
+    summary = None
+    if done:
+        b = sum(v['brier'] for v in done.values()) / len(done)
+        summary = (f"Calibration: {len(done)} week(s) logged, Brier {b:.3f} (0 = perfect, 0.25 = coin flip); "
+                   + ', '.join(f"MP{k} {'W' if v['result'] == 1 else 'L' if v['result'] == 0 else 'T'} "
+                               f"mean {v['mean_pwin']:.0%}" for k, v in done.items()))
+    open(OUTCOMES, 'w').write(json.dumps({'weeks': {str(k): v for k, v in done.items()}, 'summary': summary},
+                                         indent=1))
+    return summary
+
+
 def main():
     # 1. pull data
     r = fetch(['fetch_espn.py', 'config.json', 'raw_snapshot.json'])
@@ -226,6 +298,17 @@ def main():
     r = run(['season_plan.py', 'raw_snapshot.json', SCHED, CORE, '--out', 'season.json', '--trades'])
     if r.returncode == 0:
         sea = json.load(open('season.json'))
+    try:
+        dropped, joined = churn(json.load(open('raw_snapshot.json')))
+    except (OSError, ValueError, KeyError) as e:
+        log('churn check skipped:', e)
+        dropped, joined = set(), set()
+    if sea.get('upgrades'):
+        keep = [u for u in sea['upgrades'] if not churn_reason(u['add'], u['drop'], dropped, joined)]
+        for u in sea['upgrades']:
+            if u not in keep:
+                log('Upgrade held (churn):', u['add'], '/', u['drop'], '-', churn_reason(u['add'], u['drop'], dropped, joined))
+        sea['upgrades'] = keep
     week_ups = [u for u in sea.get('upgrades', []) if 'next matchup' not in u['when']]
     dr_args = ['daily_run.py', 'raw_snapshot.json', SCHED, CORE, '--reserve', str(len(week_ups)),
                '--exclude', '|'.join(u['drop'] for u in week_ups if u['drop'])]
@@ -271,6 +354,10 @@ def main():
             flags = [] if flag == 'OK' else re.split(r', (?!not started)', flag[len('FLAGS: '):])
             gain = float(alone) - base_p
             why = [f.replace(', not started', '') for f in flags if not f.startswith(('WAIVERS', 'IR:'))]
+            if add.strip() in {u['add'] for u in sea.get('upgrades', [])}:
+                why.append('same player as an upgrade: use the upgrade')   # one advice per player
+            if churn_reason(add, drop, dropped, joined):
+                why.append(churn_reason(add, drop, dropped, joined))
             if gain < MIN_ALONE_GAIN:
                 why.append('gain too small')
             verdicts.append((add, team, tip, drop, gain, '; '.join(why)))
@@ -347,6 +434,12 @@ def main():
     s_lines, s_why = season_lines(sea) if sea else (['Season check failed. See the log.'], ['season error'])
     lines = s_lines + lines
     delta = history(sea) if sea else None
+    try:
+        cal = outcomes(json.load(open('raw_snapshot.json')), head, p0, p_today)
+        if cal:
+            log(cal)
+    except (OSError, ValueError, KeyError) as e:
+        log('outcomes skipped:', e)
 
     reasons = [n for n, c in (('proposal', proposed), ('IR', IR_LATER), ('lineup', not lineup.endswith('OK')),
                               ('injury', injured), ('Sunday', sunday), ('forced', FORCE)) if c] + s_why

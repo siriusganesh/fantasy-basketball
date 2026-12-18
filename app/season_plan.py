@@ -41,7 +41,7 @@ DEFAULTS = {
     'playoff_weight': 1.5,          # one playoff-week game counts as 1.5 regular games
     'ros_blend_gp': 25,             # season stats reach 50% weight after 25 GP (slow, for season moves)
     'upgrade_min_ros': 0.5,         # an upgrade must add at least this much ROS z
-    'upgrade_max_pwin_loss': 0.02,  # and lower this matchup's P(win) by no more than this
+    'upgrade_max_pwin_loss': 0.0,   # and not lower this matchup's P(win) (was 0.02; else next matchup)
     'max_upgrades': 2,
     'trade_min_gain': 1.0,          # my ROS z gain (best-10 change) for a trade idea
     'trade_late_date': '2026-12-15',  # perceived value: draft signals fade out by this date
@@ -166,9 +166,13 @@ def update_weights(s, cfg, sched=None):
     path, today = 'cat_weights.json', dt.date.today()
     old = json.load(open(path)) if os.path.exists(path) else None
     can_bracket = sched is not None and bool(s.get('schedule'))
+    same_results = True
+    if can_bracket and old and old.get('bracket') is not None:
+        import bracket
+        same_results = old['bracket'].get('results') == bracket.results_key(s, sched)   # new or corrected result
     fresh = old and old.get('anchors') == cfg['anchors'] and \
         (today - dt.date.fromisoformat(old['date'])).days < cfg['weights_days'] and \
-        (old.get('bracket') is not None or not can_bracket)
+        (old.get('bracket') is not None or not can_bracket) and same_results
     if fresh:
         return old
     old_bl = A.BLEND_GP; A.BLEND_GP = cfg['ros_blend_gp']

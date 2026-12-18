@@ -80,6 +80,9 @@ def main():
     plan_sp = sp_now + 1 if after_tip else sp_now
     roster_today = {e['playerPoolEntry']['player']['id']: e['playerPoolEntry']['player']['fullName']
                     for e in me['roster']['entries']}
+    # today's lineups, kept before the plan-day rosters replace them: after the first tip the live score has only
+    # part of today, so the model must still count today's games that have not ended (matchup_advisor.load)
+    today_entries = {t['id']: t['roster']['entries'] for t in lg['teams']}
     if plan_sp != sp_now:
         nxt = get(f'{BASE}?view=mRoster&scoringPeriodId={plan_sp}')
         byid = {t['id']: t for t in nxt.get('teams', []) if (t.get('roster') or {}).get('entries')}
@@ -236,6 +239,15 @@ def main():
         # league schedule and results: [matchup period, home team, away team, HOME/AWAY/TIE/UNDECIDED] (bracket.py)
         'schedule': [[m['matchupPeriodId'], m['home']['teamId'], m['away']['teamId'], m.get('winner')]
                      for m in lg['schedule'] if m.get('home') and m.get('away')]}
+    if plan_sp != sp_now:
+        # rest of today (plan mode 'tomorrow'): tip times of today's games and today's starters of both teams
+        snap['todayLeft'] = {
+            'games': {str(t['id']): [g['date'] for g in (t.get('proGamesByScoringPeriod') or {}).get(str(sp_now), [])]
+                      for t in ps['settings']['proTeams']},
+            'me': [pl(e['playerPoolEntry']['player'], slot=e['lineupSlotId']) for e in today_entries[me['id']]
+                   if e['lineupSlotId'] not in (12, 13)],
+            'opp': [pl(e['playerPoolEntry']['player'], slot=e['lineupSlotId']) for e in today_entries[opp_id]
+                    if e['lineupSlotId'] not in (12, 13)]}
     json.dump(js_numbers(snap), open(out_path, 'w'))
 
 

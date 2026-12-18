@@ -20,9 +20,24 @@ playoff (chance to win the week against the likely opponents). The playoff share
 round 1 games count 0 in ROS z.
 
 Guards so the current matchups do not suffer: the daily plan still maximizes this matchup's P(win); an upgrade
-may lower it by 0.02 at most (as before); a trade idea must still win more categories per week against all 9
+may not lower it at all (else it waits for the next matchup; was 0.02 until 2026-12-18); a trade idea must still win more categories per week against all 9
 teams, may lower P(win) against this or next week's opponent by 0.02 at most, and may raise a likely playoff
 opponent's chance to beat me by 0.03 at most.
+
+The bracket runs again as soon as a finished matchup result appears or ESPN corrects one (MP8 first came as a
+tie and stayed in the seeds for 7 days).
+
+## Advice rules added after the 2026-12-18 audit
+
+- **Live games.** After the first tip the plan day is tomorrow, but today's games that have not ended still
+  count for both teams (`rest_of_today` in `matchup_advisor.py`). Before, they counted for nobody, and the
+  evening win chance jumped by 10 to 50 points overnight.
+- **One advice per player.** A stream that adds the same player as an upgrade is held: use the upgrade.
+- **Churn guard.** No add or claim of a player I dropped in the last 7 days; no drop of a player who joined
+  the active roster (add or IR return) in the last 3 days. State: `roster_days.json`.
+- **Outcome log.** Every run appends matchup, live score and P(win) to `pwin_trail.csv`; `outcomes.json` has
+  each finished week's result (from ESPN) and the Brier score of the win chances (0 perfect, 0.25 coin flip).
+  Both are encrypted state. Read them with `vault.py cat data/state.enc`.
 
 ## The repo is public: what is visible
 

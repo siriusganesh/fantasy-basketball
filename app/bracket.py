@@ -47,6 +47,15 @@ def n_regular(sched_path):
     return len({r['period'] for r in rows if r['period'].startswith('Matchup ')})
 
 
+def results_key(s, sched_path):
+    """Completed regular-season results in the snapshot, as a sorted list. season_plan.update_weights runs the
+    bracket again when this changes: a result that ESPN corrects later (MP8 2026-12-13 first came as a tie)
+    must not stay in the seeds for 7 days."""
+    n_reg = n_regular(sched_path)
+    return sorted([mp, h, a, w] for mp, h, a, w in s.get('schedule', [])
+                  if mp <= n_reg and w in ('HOME', 'AWAY', 'TIE'))
+
+
 def simulate(s, sched_path, seasons=SEASONS, sims=SIMS, seed=7):
     """Returns a JSON-safe dict (see module docstring). Needs s['teams'] and s['schedule']."""
     me = s['me']['id']
@@ -111,6 +120,7 @@ def simulate(s, sched_path, seasons=SEASONS, sims=SIMS, seed=7):
     nm = lambda c: {name[k]: round(v / max(sum(c.values()), 1), 3) for k, v in c.most_common()}
     return {
         'seasons': seasons, 'record': {name[i]: rec0[i] for i in ids}, 'games_left': len(left),
+        'results': results_key(s, sched_path),
         'p_playoffs': round(n['po'] / seasons, 3), 'p_bye': round(n['bye'] / seasons, 3),
         'p_title': round(champ[me] / seasons, 3),
         'seed': {str(k): round(v / seasons, 3) for k, v in sorted(seeds.items())},
